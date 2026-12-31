@@ -12,6 +12,7 @@ import asyncio
 
 from tests.unit.test_battle import packet
 from tests.unit.test_economy import env
+from x2server.messages.economy import TASK
 from x2server.player.battle_shop import BattleShopService
 
 SHOP, FLOOR, SECTION = 400201, 4, 2110401  # dark pyramid, a section of chapter 2010500
@@ -163,6 +164,41 @@ def test_old_shop_visit_cannot_buy_in_new_run(env):
         {'itemID':item,'itemNum':999999,'sectionId':SECTION},name='C2L_BuyInsideBattleShopItems')))
     assert result.values['result'] == 13
     assert store.db.execute('SELECT COUNT(*) FROM battle_shop_purchases').fetchone()[0] == before
+
+
+def test_rebuying_the_same_relic_counts_each_purchase_for_dp(env):
+    """Tester report 2026-12-31: 月之暗面 651111「在商店购买理智值相关神迹 3 次」
+    stayed at 1/3 after buying the relic three times.
+
+    The live client sends the same itemNum (its in-stage 棱镜 counter) on every
+    purchase inside the shop, so the old wallet-based source key collapsed three
+    buys of the same relic into one signal. Each new request must count; only a
+    retried request reusing its request id dedupes.
+    """
+    store, economy, ctx = env
+    moon_shop, moon_level, moon_section, target = 401201, 3, 2111101, 1004853
+    service = BattleShopService(store, economy)
+    with store.db:
+        store.db.execute("INSERT INTO economy_runs (uuid,player_id,session_id,section_id,settled)"
+                         " VALUES ('moon-10',1,'s',?,0)", (moon_section,))
+    asyncio.run(service.request_shop(ctx, packet(
+        {'shopID': moon_shop, 'level': moon_level, 'sectionId': moon_section},
+        name='C2L_RequestInsideBattleShop')))
+    offers = service.stock(moon_shop, moon_level, '1:moon-10', 2011100)
+    assert target in [o['itemId'] for o in offers]
+    for request_id in (1, 2, 3):
+        bought = asyncio.run(service.buy(ctx, packet(
+            {'itemID': target, 'itemNum': 999999, 'sectionId': moon_section},
+            request_id=request_id, name='C2L_BuyInsideBattleShopItems')))
+        assert bought.values['result'] == 10
+    # A retried packet (same request id) must not count a fourth time.
+    retried = asyncio.run(service.buy(ctx, packet(
+        {'itemID': target, 'itemNum': 999999, 'sectionId': moon_section},
+        request_id=3, name='C2L_BuyInsideBattleShopItems')))
+    assert retried.values['result'] == 10
+    task = next(t for t in map(TASK.decode, economy.dp.task_list(1, 2011100)) if t['taskId'] == 651111)
+    assert (task['taskProgress'], task['taskStatus']) == (3, 3)
+    assert economy.chapter_dp(1, 2011100) == 2
 
 
 def test_default_floor_alias_does_not_offer_a_free_second_roll(env):

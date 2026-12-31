@@ -381,7 +381,14 @@ class BattleShopService:
                 if run and (not section or section == run["section_id"]):
                     static = self.economy.entry_catalog.sections.get(run["section_id"], {})
                     chapter = static.get("ChapterID", 0)
-                    key = f"{run['uuid']}:shop:{shop_id}:{level}:{item_id}:{wallet}"
+                    # The wallet the client sends is not a per-purchase receipt: the
+                    # live client keeps the same itemNum for every purchase in the
+                    # shop, so keying on it collapsed repeated buys of the same item
+                    # into one signal (月之暗面 651111 stayed at 1/3 after buying 3).
+                    # The request id identifies the purchase: a retried request reuses
+                    # it and still dedupes, while each new purchase gets its own row.
+                    key = (f"{run['uuid']}:shop:{shop_id}:{level}:{item_id}:"
+                           f"{context.session.session_id}:{packet.header.request_id}")
                     self.economy.dp.observe(player_id, chapter, key, "buy", item_id, offer["num"])
                     self.economy.dp.observe(player_id, chapter, key, "spend", offer["moneyType"], offer["price"])
                     self.economy.dp.refresh(player_id, chapter)
